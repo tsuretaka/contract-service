@@ -14,14 +14,24 @@ This directory is an isolated replacement for the Streamlit + Supabase applicati
 - Global `previous_hash -> record_hash` audit chain protected from concurrent forks by a unique predecessor constraint
 - Draft, sent, signed, and void lifecycle
 
-The runtime does not connect to production Supabase. A one-time migration path is provided below. Email delivery is kept out of the acceptance path: the admin receives a one-time signing URL and can pass it through the existing operational channel. An email provider can be added after the core flow is accepted.
+The runtime does not connect to production Supabase. A one-time migration path is provided below.
+
+## Signature invitations
+
+Issuing or reissuing a signing URL sets the contract to `sent`. This means the signature is pending. It does not trigger email. The administrator can copy the URL or review the message and confirm delivery before closing the dialog. Reissuing a URL invalidates the previous one.
+
+- Apply D1 migration `0003_invitation.sql` before deploying the new Worker. Set `APP_ORIGIN` to the admin Pages origin.
+- Configure `SMTP_PASSWORD` (sender mailbox password) and `SMTP_CC` (one required copy recipient) as encrypted Worker secrets during the approved rollout. Keep real values out of Git. The sender uses Muumuu Mail over TLS on port 465. Without either setting, manual sharing remains available and the send button is disabled.
+- The signing party and the CC recipient receive the same private signing URL and a personalized PNG guide. The contract PDF stays in private storage. Confirm both recipients before sending.
+- The list shows the result for the current URL. `accepted` means the SMTP server accepted the message. Delivery to the inbox is unverified. `failed` permits manual retry. For `unknown`, check the mailbox and audit trail before considering another invitation. Empty history includes manual sharing and earlier records.
+- Tests mock SMTP. Do not send actual email or use production credentials, signing links or contract data during local tests.
 
 ## Local verification
 
-1. Copy `.dev.vars.example` to `.dev.vars` and replace both values.
+1. Add the two settings from `.dev.vars.example` to a local `.dev.vars` using test values.
 2. Run `npm ci`, `npm run db:migrate:local`, then `npm run dev`.
-3. In another terminal serve the Pages UI with `npx wrangler pages dev frontend --port 8788 --proxy 8787`.
-4. Open `http://localhost:8788`, create a test contract, issue its URL, and complete the signature.
+3. Run `npm run typecheck` and `npm test`. For local browser tests, serve the static frontend with `/api/` routed only to the local Worker and set `APP_ORIGIN` to that frontend origin. The deployed Pages Function targets the production Worker even under Pages dev.
+4. Create a test contract, issue its URL, and complete the signature in the isolated environment.
 
 Local Wrangler uses local D1 and R2 state under `.wrangler/`; it does not touch production services.
 

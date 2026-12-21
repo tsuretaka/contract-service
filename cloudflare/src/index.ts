@@ -1,4 +1,5 @@
 import { createSessionCookie, normalizeName, sha256, verifySessionCookie, randomToken, secureEqual } from './crypto';
+import { invitation, deliver, isGuide } from './invitation';
 import { recordAudit } from './audit';
 import { createSignedArtifacts } from './pdf';
 import type { ContractRow, Env, PartyRow, SessionRow } from './types';
@@ -85,7 +86,7 @@ async function sendContract(env: Env, id: string) {
   ]);
   if (!result[0].meta.changes) return error('Contract state changed; reload and retry', 409);
   await recordAudit(env, { contractId: id, actorType: 'admin', actorReference: env.ADMIN_USERNAME, eventType: 'sent' });
-  return json({ signingUrl: `${env.APP_ORIGIN.replace(/\/$/, '')}/sign/?token=${encodeURIComponent(rawToken)}`, expiresAt: expires.toISOString(), recipient: signer.email });
+  return json(await invitation(env, contract, signer, rawToken, expires.toISOString()), 200, { 'cache-control': 'no-store' });
 }
 
 async function reissueSigningLink(env: Env, id: string) {
@@ -101,7 +102,42 @@ async function reissueSigningLink(env: Env, id: string) {
       .bind(crypto.randomUUID(), id, signer.id, await sha256(rawToken), expires.toISOString(), now.toISOString())
   ]);
   await recordAudit(env, { contractId: id, actorType: 'admin', actorReference: env.ADMIN_USERNAME, eventType: 'signing_link_reissued', metadata: { source_system: contract.source_system } });
-  return json({ signingUrl: `${env.APP_ORIGIN.replace(/\/$/, '')}/sign/?token=${encodeURIComponent(rawToken)}`, expiresAt: expires.toISOString(), recipient: signer.email });
+  return json(await invitation(env, contract, signer, rawToken, expires.toISOString()), 200, { 'cache-control': 'no-store' });
+}
+
+async function emailInvitation(request: Request, env: Env, id: string) {
+  if (!env.SMTP_PASSWORD) return error('Mail not configured', 503);
+  if (request.headers.get('origin') !== new URL(env.APP_ORIGIN).origin ||
+      request.headers.get('content-type') !== 'application/json') return error('Invalid request', 403);
+  if (Number(request.headers.get('content-length')) > 1_500_000) return error('Attachment too large', 413);
+  const input = await request.json<{ token?: string; confirmation?: string; guide?: string }>().catch(() => null);
+  if (typeof input?.token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(input.token) || !isGuide(input.guide)) {
+    return error('Invalid signing invitation', 400);
+  }
+  const bundle = await tokenBundle(env, input.token);
+  if (!bundle || bundle.contract.id !== id || bundle.contract.status !== 'sent') return error('Inactive signing URL', 409);
+  const { contract, signer, session } = bundle;
+  const preview = await invitation(env, contract, signer, input.token, session.expires_at);
+  if (!preview.configured) return error('Mail not configured', 503);
+  if (!preview.valid || preview.confirmation !== input.confirmation) return error('Preview changed', 409);
+
+  // Persist an uncertain outcome BEFORE the side effect. A concurrent click or
+  // interrupted request must never silently trigger another copy of the email.
+  const now = new Date().toISOString();
+  const claim = await env.DB.prepare(`UPDATE cs_signing_sessions SET invitation_status='unknown', invitation_at=?
+    WHERE id=? AND (invitation_status IS NULL OR invitation_status='failed')
+      AND used_at IS NULL AND revoked_at IS NULL AND processing_at IS NULL AND expires_at>?
+      AND EXISTS (SELECT 1 FROM cs_contracts WHERE id=? AND status='sent')`)
+    .bind(now, session.id, now, id).run();
+  if (!claim.meta.changes) return error('Invitation already handled or inactive', 409);
+
+  const status = await deliver(env.SMTP_PASSWORD, preview.mail, input.guide);
+  const at = new Date().toISOString();
+  await env.DB.prepare('UPDATE cs_signing_sessions SET invitation_status=?, invitation_at=? WHERE id=?')
+    .bind(status, at, session.id).run();
+  await recordAudit(env, { contractId: id, actorType: 'admin', actorReference: env.ADMIN_USERNAME,
+    eventType: 'invitation_' + status, metadata: { session_id: session.id } });
+  return json({ status, at }, 200, { 'cache-control': 'no-store' });
 }
 
 async function signContract(request: Request, env: Env, token: string) {
@@ -197,7 +233,12 @@ async function handle(request: Request, env: Env): Promise<Response> {
   const authError = await requireAdmin(request, env);
   if (authError) return authError;
   if (path === '/api/contracts' && request.method === 'GET') {
-    const contracts = (await env.DB.prepare(`SELECT c.*, p.name signer_name, p.email signer_email FROM cs_contracts c LEFT JOIN cs_parties p ON p.contract_id=c.id AND p.role='signer' ORDER BY c.created_at DESC`).all()).results;
+    const contracts = (await env.DB.prepare(`SELECT c.*, p.name signer_name, p.email signer_email,
+      s.invitation_status, s.invitation_at FROM cs_contracts c
+      LEFT JOIN cs_parties p ON p.contract_id=c.id AND p.role='signer'
+      LEFT JOIN cs_signing_sessions s ON s.id=(SELECT id FROM cs_signing_sessions
+        WHERE contract_id=c.id AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 1)
+      ORDER BY c.created_at DESC`).all()).results;
     return json(contracts);
   }
   if (path === '/api/contracts' && request.method === 'POST') return createContract(request, env);
@@ -207,6 +248,9 @@ async function handle(request: Request, env: Env): Promise<Response> {
     SELECT id,contract_id,actor_type,actor_reference,event_type,occurred_at,ip_address,user_agent,metadata_json,previous_hash,record_hash,source_system FROM cs_legacy_audit_events
     ORDER BY occurred_at DESC, id DESC LIMIT 500
   `).all()).results);
+  const inviteRoute = path.match(/^\/api\/contracts\/([^/]+)\/invite$/);
+  if (inviteRoute && request.method === 'POST') return emailInvitation(request, env, inviteRoute[1]);
+
   const contractRoute = path.match(/^\/api\/contracts\/([^/]+)(?:\/(send|reissue|void|pdf|signed-pdf|certificate))?$/);
   if (contractRoute) {
     const id = contractRoute[1], action = contractRoute[2];

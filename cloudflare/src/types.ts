@@ -3,6 +3,8 @@ export interface Env {
   CONTRACTS: R2Bucket;
   APP_ORIGIN: string;
   ADMIN_USERNAME: string;
+  SMTP_PASSWORD?: string;
+  SMTP_CC?: string;
   ADMIN_PASSWORD: string;
   SESSION_SECRET: string;
   SIGNING_VALID_DAYS: string;
