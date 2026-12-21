@@ -9,6 +9,7 @@ describe('Pages API proxy', () => {
       const forwarded = request as Request;
       expect(forwarded.url).toBe('https://contract-service-poc-api.tsuretaka.workers.dev/api/contracts?draft=1');
       expect(forwarded.method).toBe('POST');
+      expect(forwarded.headers.get('origin')).toBe('https://contract-service-poc-web.pages.dev');
       expect(await forwarded.text()).toBe('payload');
       return Response.json({ ok: true }, { status: 201, headers: { 'set-cookie': 'cs_admin=test; Path=/; HttpOnly' } });
     });
@@ -16,7 +17,7 @@ describe('Pages API proxy', () => {
     const response = await onRequest({
       request: new Request('https://contract-service-poc-web.pages.dev/api/contracts?draft=1', {
         method: 'POST',
-        headers: { 'content-type': 'text/plain' },
+        headers: { 'content-type': 'text/plain', origin: 'https://contract-service-poc-web.pages.dev' },
         body: 'payload'
       })
     });

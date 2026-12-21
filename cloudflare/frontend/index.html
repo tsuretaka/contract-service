@@ -1,10 +1,112 @@
-<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Minimal E-Contract</title><link rel="stylesheet" href="/styles.css?v=20260917-2"></head><body>
-<header><h1>📑 Minimal E-Contract — Cloudflare PoC</h1><button id="logout" class="secondary hidden">ログアウト</button></header>
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Minimal E-Contract</title>
+  <link rel="stylesheet" href="/styles.css?v=20261221-3">
+</head>
+<body class="admin">
+<header>
+  <h1><svg width="24" height="26" aria-hidden="true" viewBox="0 0 24 26" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M14 2H5a2 2 0 0 0-2 2v18a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9zM14 2v7h7M8 9h2m-2 5h8m-8 5h5"/></svg>Minimal E-Contract</h1>
+  <button id="logout" class="secondary hidden">ログアウト</button>
+</header>
 <main class="wrap">
   <section id="login" class="card"><h2>管理者ログイン</h2><form id="loginForm"><label>ユーザー名<input name="username" autocomplete="username" required></label><label>パスワード<input name="password" type="password" autocomplete="current-password" required></label><button>ログイン</button></form><div id="loginMessage"></div></section>
-  <section id="app" class="hidden"><div class="tabs"><button data-view="contracts" class="active">契約一覧</button><button data-view="create">新規契約</button><button data-view="audit">監査ログ</button></div>
-    <div id="contracts" class="card"><h2>契約一覧</h2><div id="contractMessage"></div><table><thead><tr><th>件名</th><th>署名者</th><th>状態</th><th>作成日時</th><th>操作</th></tr></thead><tbody id="contractRows"></tbody></table></div>
-    <div id="create" class="card hidden"><h2>新規契約作成</h2><form id="createForm" novalidate><div class="grid"><label>契約件名<input name="title" required></label><label>発行者・会社名<input name="companyName" required></label><label>署名者名<input name="signerName" required></label><label>署名者メール<input name="signerEmail" type="text" inputmode="email" autocomplete="off" required></label></div><label>契約書PDF<input name="pdf" type="file" accept="application/pdf" required></label><button>下書きを作成</button></form><div id="createMessage"></div></div>
-    <div id="audit" class="card hidden"><h2>監査ログ</h2><p>各レコードは直前のハッシュを含む改ざん検知チェーンです。</p><table><thead><tr><th>日時</th><th>操作</th><th>実行者</th><th>Previous → Current</th></tr></thead><tbody id="auditRows"></tbody></table></div>
+  <section id="app" class="hidden">
+    <nav class="tabs" aria-label="契約管理">
+      <button data-view="contracts" aria-current="page">契約一覧</button>
+      <button data-view="create">新規契約</button>
+      <button data-view="audit">監査ログ</button>
+    </nav>
+    <ol id="steps" aria-label="契約の手順">
+      <li><span>1</span>下書きを<br>作成</li>
+      <li><span>2</span>署名URLを<br>発行</li>
+      <li><span>3</span>署名を<br>依頼</li>
+      <li><span>4</span>署名完了を<br>確認</li>
+    </ol>
+    <section id="contracts" class="card">
+      <div class="listTitle"><h2>契約一覧</h2><button class="secondary" id="refresh">一覧を更新</button></div>
+      <p class="guide"><strong>URLを発行しただけでは、メールは送信されません。</strong>発行画面で案内メールを送れます。URLをコピーして別途送った場合は、送信記録が残りません。</p>
+      <div id="contractMessage" role="status"></div>
+      <table id="contractTable">
+        <thead><tr><th>契約件名</th><th>署名者（クライアント）</th><th>状態</th><th>作成日時</th><th>操作</th></tr></thead>
+        <tbody id="contractRows"></tbody>
+      </table>
+    </section>
+    <section id="create" class="card hidden">
+      <h2>新規契約</h2>
+      <form id="createForm" novalidate>
+        <div class="fields">
+          <label>契約件名<input name="title" placeholder="例：業務委託契約書" required></label>
+          <label>契約書PDF<input name="pdf" type="file" accept="application/pdf" required></label>
+        </div>
+        <div class="parties">
+          <fieldset>
+            <legend>発行者<span>自社</span></legend>
+            <label>自社名またはご自身の氏名<input name="companyName" autocomplete="organization" required></label>
+          </fieldset>
+          <fieldset>
+            <legend>署名者<span>クライアント</span></legend>
+            <label>クライアントの氏名<input name="signerName" autocomplete="off" aria-describedby="nameHelp" required></label>
+            <small id="nameHelp">クライアントは署名時にこの氏名を入力します。</small>
+            <label>クライアントのメールアドレス<input name="signerEmail" type="email" autocomplete="off" aria-describedby="emailHelp" required></label>
+            <small id="emailHelp">署名URLを発行した後、宛先と文面を確認してから送信できます。</small>
+          </fieldset>
+        </div>
+        <div class="createActions">
+          <button>下書きを作成</button>
+          <small>作成後、契約一覧で署名URLを発行できます。</small>
+        </div>
+        <div id="createMessage" role="status"></div>
+      </form>
+    </section>
+    <section id="audit" class="card hidden"><h2>監査ログ</h2><p>各レコードは直前のハッシュを含む改ざん検知チェーンです。</p><table><thead><tr><th>日時</th><th>操作</th><th>実行者</th><th>Previous → Current</th></tr></thead><tbody id="auditRows"></tbody></table></section>
+    <dialog id="linkDialog" aria-labelledby="linkTitle" aria-describedby="linkHelp">
+      <div id="linkPanel">
+        <h2 id="linkTitle" tabindex="-1"></h2>
+        <p id="linkHelp"></p>
+        <dl>
+          <dt>契約件名</dt><dd id="linkContract"></dd>
+          <dt>送付先</dt>
+          <dd><span id="linkRecipient"></span>
+            <button type="button" class="saveGuide" id="linkGuide">署名ガイドを保存（PNG）</button>
+            <small>案内メールには、この氏名入りの画像が付きます。</small>
+          </dd>
+          <dt>有効期限</dt><dd id="linkExpiry"></dd>
+        </dl>
+        <label>署名URL<input id="signingUrl" type="url" readonly autocomplete="off"></label>
+        <small>閉じると、同じURLの再表示やこの画面からの送信はできません。</small>
+        <div id="copyMessage" role="status"></div>
+        <div class="dialogActions">
+          <button class="secondary" id="closeLink">閉じる</button>
+          <button class="secondary" id="copyLink">URLをコピー</button>
+          <button id="previewMail">案内メールを確認</button>
+        </div>
+      </div>
+      <div id="mailPanel" hidden>
+        <h2 id="mailTitle" tabindex="-1">案内メールの確認</h2>
+        <dl>
+          <dt>差出人</dt><dd id="mailFrom"></dd>
+          <dt>宛先</dt><dd id="mailTo"></dd>
+          <dt>CC</dt><dd id="mailCc"></dd>
+          <dt>件名</dt><dd id="mailSubject"></dd>
+        </dl>
+        <p id="mailHelp"></p>
+        <pre id="mailBody"></pre>
+        <details id="attachment">
+          <summary>添付画像を確認（署名ガイド・PNG）</summary>
+          <div id="mailGuide"></div>
+        </details>
+        <div id="mailMessage" role="status"></div>
+        <div class="dialogActions">
+          <button class="secondary" id="backToLink">戻る</button>
+          <button id="sendMail">この内容で送信</button>
+        </div>
+      </div>
+    </dialog>
   </section>
-</main><script type="module" src="/app.js?v=20260917-2"></script></body></html>
+</main>
+<script type="module" src="/app.js?v=20261221-3"></script>
+</body>
+</html>
