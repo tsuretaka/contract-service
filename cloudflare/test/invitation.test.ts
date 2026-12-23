@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SmtpRecipientError, WorkerMailer } from '@workermailer/smtp';
-import { deliver, invitation, isGuide } from '../src/invitation';
+import { deliver, invitation, isGuide, sendCompletion } from '../src/invitation';
 import type { ContractRow, Env, PartyRow } from '../src/types';
 
 // Node has no cloudflare:sockets. Keep tests offline even if a developer
@@ -64,5 +64,47 @@ describe('signature invitation', () => {
     expect(await deliver('test-only', mail, 'png')).toBe('unknown');
     expect(send).toHaveBeenCalledTimes(3);
     expect(close).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('internal signature completion', () => {
+  const signedAt = '2026-12-22T16:03:00.000Z';
+  const signed = { id: 'contract-1', title: '業務委託契約書' };
+
+  it('only sends to the internal mailbox, without client data, a token or attachments', async () => {
+    const send = vi.fn().mockResolvedValue(undefined);
+    const close = vi.fn().mockResolvedValue(undefined);
+    vi.mocked(WorkerMailer.connect).mockResolvedValue({ send, close } as unknown as WorkerMailer);
+    expect(await sendCompletion(env, signed, signedAt)).toBe('accepted');
+    expect(send).toHaveBeenCalledOnce();
+    const mail = send.mock.calls[0][0];
+    expect(mail.to).toBe('copy@example.com');
+    expect(mail.subject).toBe('【署名完了】業務委託契約書');
+    expect(mail.cc).toBeUndefined();
+    expect(mail.bcc).toBeUndefined();
+    expect(mail.attachments).toBeUndefined();
+    for (const part of [signed.id, '2026年12月23日 1:03', 'https://contract.test/']) {
+      expect(mail.text).toContain(part);
+    }
+    expect(mail.text).not.toMatch(/token=|\/sign\/|client@example.com|test-only/);
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it('fails closed if the internal address or password is missing or invalid', async () => {
+    vi.mocked(WorkerMailer.connect).mockClear();
+    for (const overrides of [{ SMTP_CC: undefined }, { SMTP_CC: 'a@example.com,b@example.com' },
+      { SMTP_CC: 'invalid' }, { SMTP_PASSWORD: undefined }]) {
+      expect(await sendCompletion({ ...env, ...overrides }, signed, signedAt)).toBe('failed');
+    }
+    expect(WorkerMailer.connect).not.toHaveBeenCalled();
+  });
+
+  it('does not resend on an uncertain outcome', async () => {
+    const send = vi.fn().mockRejectedValue(new Error('connection lost'));
+    const close = vi.fn().mockResolvedValue(undefined);
+    vi.mocked(WorkerMailer.connect).mockResolvedValue({ send, close } as unknown as WorkerMailer);
+    expect(await sendCompletion(env, { ...signed, title: '件名\r\nBcc: other@example.com' }, signedAt)).toBe('unknown');
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0][0].subject).not.toMatch(/[\r\n]/);
   });
 });

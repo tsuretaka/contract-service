@@ -145,6 +145,8 @@
 #mailGuide canvas { width:100%; height:auto; display:block; margin-top:12px; }
 #mailMessage .accepted { background:#e3f7ec; color:#115a3f; }
 #contractTable .mailStatus { font-size:12px; }
+.mailStatus span { display:inline-block; font-weight:600; }
+.mailStatus + .mailStatus { margin-top:6px; }
 .mailStatus.accepted { color:#08653f; }
 .mailStatus.unknown, .mailStatus.failed { color:#a3322d; }
 @media(max-width:540px) {
