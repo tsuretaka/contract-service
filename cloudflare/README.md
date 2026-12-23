@@ -24,6 +24,7 @@ Issuing or reissuing a signing URL sets the contract to `sent`. This means the s
 - Configure `SMTP_PASSWORD` (sender mailbox password) and `SMTP_CC` (one required copy recipient) as encrypted Worker secrets during the approved rollout. Keep real values out of Git. The sender uses Muumuu Mail over TLS on port 465. Without either setting, manual sharing remains available and the send button is disabled.
 - The signing party and the CC recipient receive the same private signing URL and a personalized PNG guide. The contract PDF stays in private storage. Confirm both recipients before sending.
 - The list shows the result for the current URL. `accepted` means the SMTP server accepted the message. Delivery to the inbox is unverified. `failed` permits manual retry. For `unknown`, check the mailbox and audit trail before considering another invitation. Empty history includes manual sharing and earlier records.
+- After a new signature is saved and audited, the Worker sends one separate notification to the internal `SMTP_CC` address only, even for a manually shared link. Keep this setting restricted to the approved internal mailbox. The notice includes the contract title, ID, signing time and admin page, without attachments or a signing link. The admin list reads the outcome from `completion_mail_*` audit events. There are no retries or backfills. Mail failures do not affect the signature or PDF downloads.
 - Tests mock SMTP. Do not send actual email or use production credentials, signing links or contract data during local tests.
 
 ## Local verification

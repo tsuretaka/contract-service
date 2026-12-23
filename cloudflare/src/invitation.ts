@@ -59,7 +59,26 @@ function header(value: string) {
   ).join('\r\n ');
 }
 
-export async function deliver(password: string, mail: Awaited<ReturnType<typeof invitation>>['mail'], guide: string) {
+export async function sendCompletion(env: Env, contract: Pick<ContractRow, 'id' | 'title'>, signedAt: string) {
+  // The one internal copy recipient is the sole recipient of completion notices.
+  const to = env.SMTP_CC?.trim() ?? '';
+  if (!env.SMTP_PASSWORD || !isValidEmail(to) || /[,;\r\n]/.test(to)) return 'failed';
+  const title = contract.title.replace(/[\x00-\x1f\x7f\u2028\u2029]+/gu, ' ');
+  const text = `契約書への署名が完了しました。
+
+契約ID　${contract.id}
+署名日時　${date.format(new Date(signedAt))}（日本時間）
+
+管理画面の契約一覧から、署名済みの契約書と締結証明書を確認できます。
+${env.APP_ORIGIN.replace(/\/$/, '')}/
+
+${from.name}`;
+  return deliver(env.SMTP_PASSWORD, { from, to, subject: `【署名完了】${title}`, text });
+}
+
+type Mail = { from: typeof from; to: string; cc?: string; subject: string; text: string };
+
+export async function deliver(password: string, mail: Mail, guide?: string) {
   let client: WorkerMailer;
   try {
     client = await WorkerMailer.connect({
@@ -74,7 +93,7 @@ export async function deliver(password: string, mail: Awaited<ReturnType<typeof 
     await client.send({
       ...mail,
       headers: { Subject: header(mail.subject), From: `${header(from.name)} <${from.email}>` },
-      attachments: [{ filename: 'signing-guide.png', mimeType: 'image/png', content: guide }]
+      attachments: guide ? [{ filename: 'signing-guide.png', mimeType: 'image/png', content: guide }] : undefined
     });
     return 'accepted';
   } catch (cause) {

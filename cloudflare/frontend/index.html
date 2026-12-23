@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Minimal E-Contract</title>
-  <link rel="stylesheet" href="/styles.css?v=20261221-3">
+  <link rel="stylesheet" href="/styles.css?v=20261223-1">
 </head>
 <body class="admin">
 <header>
@@ -27,7 +27,7 @@
     </ol>
     <section id="contracts" class="card">
       <div class="listTitle"><h2>契約一覧</h2><button class="secondary" id="refresh">一覧を更新</button></div>
-      <p class="guide"><strong>URLを発行しただけでは、メールは送信されません。</strong>発行画面で案内メールを送れます。URLをコピーして別途送った場合は、送信記録が残りません。</p>
+      <p class="guide"><strong>URLを発行しただけでは、メールは送信されません。</strong>発行画面から依頼メールを送れます。URLをコピーして別途送った場合は、送信記録が残りません。<br>署名が完了すると、社内の担当者にだけ自動で通知します。「送信済み」はメールサーバーが受け付けたことを示します。</p>
       <div id="contractMessage" role="status"></div>
       <table id="contractTable">
         <thead><tr><th>契約件名</th><th>署名者（クライアント）</th><th>状態</th><th>作成日時</th><th>操作</th></tr></thead>
@@ -107,6 +107,6 @@
     </dialog>
   </section>
 </main>
-<script type="module" src="/app.js?v=20261221-3"></script>
+<script type="module" src="/app.js?v=20261223-1"></script>
 </body>
 </html>

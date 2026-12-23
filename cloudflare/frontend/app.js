@@ -87,11 +87,13 @@ const states = {
   void: { label: '破棄済み' }
 };
 
-const invitationLabels = { accepted: 'メール送信済み', failed: 'メール送信失敗', unknown: '送信結果を要確認' };
+function mailStatus(kind, status, at) {
+  const result = { accepted: '送信済み', failed: '送信失敗', unknown: '要確認' }[status] ?? '記録なし';
+  const time = at ? new Date(at).toLocaleString('ja-JP', {timeZone:'Asia/Tokyo',dateStyle:'short',timeStyle:'short'}) : '';
+  return `<small class="mailStatus ${esc(status)}">${kind} <span>${result}</span>${time ? `<br>${time}` : ''}</small>`;
+}
 
 function contractRow(c) {
-  const delivery = invitationLabels[c.invitation_status] ?? (c.status === 'sent' ? 'メール送信記録なし' : '');
-  const deliveryTime = c.invitation_at ? new Date(c.invitation_at).toLocaleString('ja-JP', {timeZone:'Asia/Tokyo',dateStyle:'short',timeStyle:'short'}) : '';
   const { label = '状態不明', detail } = states[c.status] ?? {};
   const id = esc(c.id);
   const path = '/api/contracts/' + encodeURIComponent(c.id);
@@ -102,7 +104,8 @@ function contractRow(c) {
         ? `<button type="button" class="saveGuide" aria-label="${esc(c.signer_name)}様の署名ガイドを保存（PNG）">署名ガイドを保存（PNG）</button>` : ''}
     </td>
     <td><span class="status ${esc(c.status)}">${label}</span>${detail ? `<small>${detail}</small>` : ''}
-      ${delivery ? `<small class="mailStatus ${esc(c.invitation_status)}">${delivery}${deliveryTime ? `<br>${deliveryTime}` : ''}</small>` : ''}
+      ${c.invitation_status || c.status === 'sent' || c.status === 'signed' ? mailStatus('依頼メール', c.invitation_status, c.invitation_at) : ''}
+      ${c.status === 'signed' ? mailStatus('社内通知', c.completion_event?.replace(/^completion_mail_/, ''), c.completion_at) : ''}
     </td>
     <td>${new Date(c.created_at).toLocaleDateString('ja-JP')}<small>${new Date(c.created_at).toLocaleTimeString('ja-JP')}</small></td>
     <td><div class="actions">

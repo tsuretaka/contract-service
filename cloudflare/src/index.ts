@@ -1,5 +1,5 @@
 import { createSessionCookie, normalizeName, sha256, verifySessionCookie, randomToken, secureEqual } from './crypto';
-import { invitation, deliver, isGuide } from './invitation';
+import { invitation, deliver, isGuide, sendCompletion } from './invitation';
 import { recordAudit } from './audit';
 import { createSignedArtifacts } from './pdf';
 import type { ContractRow, Env, PartyRow, SessionRow } from './types';
@@ -140,7 +140,7 @@ async function emailInvitation(request: Request, env: Env, id: string) {
   return json({ status, at }, 200, { 'cache-control': 'no-store' });
 }
 
-async function signContract(request: Request, env: Env, token: string) {
+async function signContract(request: Request, env: Env, token: string, ctx: ExecutionContext) {
   const bundle = await tokenBundle(env, token);
   if (!bundle || bundle.contract.status !== 'sent') return error('Signing link is invalid, expired, or already used', 410);
   const input = await request.json().catch(() => ({})) as { typedName?: string; confirmed?: boolean };
@@ -158,7 +158,7 @@ async function signContract(request: Request, env: Env, token: string) {
   if (!claim.meta.changes) return error('This signing link is already being processed', 409);
   const signedKey = `signed/${bundle.contract.id}/${bundle.contract.id}_signed.pdf`;
   const certificateKey = `signed/${bundle.contract.id}/${bundle.contract.id}_certificate.pdf`;
-  let completed = false;
+  let auditHash: string;
   try {
     const verificationAudit = await recordAudit(env, {
       contractId: bundle.contract.id, actorType: 'signer', actorReference: bundle.signer.email, eventType: 'signature_verified',
@@ -184,15 +184,23 @@ async function signContract(request: Request, env: Env, token: string) {
       contractId: bundle.contract.id, actorType: 'signer', actorReference: bundle.signer.email, eventType: 'signed',
       ip: clientIp(request), userAgent: request.headers.get('user-agent'), metadata: { verification_audit_hash: verificationAudit.recordHash, signed_pdf_path: signedKey, certificate_path: certificateKey }
     });
-    completed = true;
-    return json({ ok: true, contractId: bundle.contract.id, signedAt, auditHash: audit.recordHash });
+    auditHash = audit.recordHash;
   } catch (cause) {
     await Promise.allSettled([env.CONTRACTS.delete(signedKey), env.CONTRACTS.delete(certificateKey)]);
     await recordAudit(env, { contractId: bundle.contract.id, actorType: 'system', actorReference: 'worker', eventType: 'signing_failed', metadata: { reason: String(cause).slice(0, 300) } }).catch(() => undefined);
+    await env.DB.prepare('UPDATE cs_signing_sessions SET processing_at=NULL WHERE id=? AND processing_at=? AND used_at IS NULL').bind(bundle.session.id, signedAt).run();
     throw cause;
-  } finally {
-    if (!completed) await env.DB.prepare('UPDATE cs_signing_sessions SET processing_at=NULL WHERE id=? AND processing_at=? AND used_at IS NULL').bind(bundle.session.id, signedAt).run();
   }
+
+  // Only the request that changed sent to signed reaches here. Mail failures
+  // must never enter the signing rollback or delay access to the PDFs.
+  const contractId = bundle.contract.id;
+  ctx.waitUntil(sendCompletion(env, bundle.contract, signedAt)
+    .catch(() => 'unknown')
+    .then(status => recordAudit(env, { contractId, actorType: 'system', actorReference: 'worker',
+      eventType: 'completion_mail_' + status }))
+    .catch(() => console.error('Could not record completion mail outcome')));
+  return json({ ok: true, contractId, signedAt, auditHash });
 }
 
 async function r2Response(env: Env, key: string | null, filename: string) {
@@ -203,7 +211,7 @@ async function r2Response(env: Env, key: string | null, filename: string) {
   return new Response(object.body, { headers });
 }
 
-async function handle(request: Request, env: Env): Promise<Response> {
+async function handle(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   const url = new URL(request.url);
   const path = url.pathname.replace(/\/+$/, '') || '/';
   if (request.method === 'OPTIONS') return new Response(null, { status: 204 });
@@ -222,7 +230,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
       return json({ contract: { id: bundle.contract.id, title: bundle.contract.title, status: bundle.contract.status, pdfSha256: bundle.contract.pdf_sha256 }, signer: { name: bundle.signer.name, email: bundle.signer.email }, expiresAt: bundle.session.expires_at, usedAt: bundle.session.used_at });
     }
     if (action === 'pdf' && request.method === 'GET') { const b = await tokenBundle(env, token); return b ? r2Response(env, b.contract.pdf_path, 'contract.pdf') : error('Signing link is invalid', 410); }
-    if (action === 'sign' && request.method === 'POST') return signContract(request, env, token);
+    if (action === 'sign' && request.method === 'POST') return signContract(request, env, token, ctx);
     if ((action === 'signed-pdf' || action === 'certificate') && request.method === 'GET') {
       const b = await tokenBundle(env, token, true);
       if (!b || !b.session.used_at) return error('Signed file is not available', 404);
@@ -234,10 +242,13 @@ async function handle(request: Request, env: Env): Promise<Response> {
   if (authError) return authError;
   if (path === '/api/contracts' && request.method === 'GET') {
     const contracts = (await env.DB.prepare(`SELECT c.*, p.name signer_name, p.email signer_email,
-      s.invitation_status, s.invitation_at FROM cs_contracts c
+      s.invitation_status, s.invitation_at, n.event_type completion_event, n.occurred_at completion_at
+      FROM cs_contracts c
       LEFT JOIN cs_parties p ON p.contract_id=c.id AND p.role='signer'
       LEFT JOIN cs_signing_sessions s ON s.id=(SELECT id FROM cs_signing_sessions
         WHERE contract_id=c.id AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 1)
+      LEFT JOIN cs_audit_events n ON n.id=(SELECT id FROM cs_audit_events
+        WHERE contract_id=c.id AND event_type GLOB 'completion_mail_*' ORDER BY occurred_at DESC LIMIT 1)
       ORDER BY c.created_at DESC`).all()).results;
     return json(contracts);
   }
@@ -274,8 +285,8 @@ async function handle(request: Request, env: Env): Promise<Response> {
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
-    try { return await handle(request, env); }
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    try { return await handle(request, env, ctx); }
     catch (cause) { console.error(cause); return error('Internal server error', 500); }
   }
 } satisfies ExportedHandler<Env>;
